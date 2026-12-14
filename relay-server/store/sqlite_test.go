@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,6 +16,24 @@ func testStore(t *testing.T) *SQLiteStore {
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
+}
+
+func TestSQLiteListEmptyReturnsEmptySlice(t *testing.T) {
+	s := testStore(t)
+	res, err := s.ListTransfers(context.Background(), ListFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Items == nil || len(res.Items) != 0 {
+		t.Fatalf("empty list items = %#v, want non-nil empty slice", res.Items)
+	}
+	body, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"items":[]`) {
+		t.Fatalf("json = %s, want items:[]", body)
+	}
 }
 
 func TestSQLiteTransferLifecycle(t *testing.T) {

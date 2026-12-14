@@ -1,6 +1,6 @@
 import { useContext, useCallback, useRef } from 'react';
 import { PeerContext } from '../context/reducer';
-import { chunkFileStream, generateId, sanitizeFileName } from '../utils/chunking';
+import { generateId, sanitizeFileName } from '../utils/chunking';
 import {
   createRelayUpload,
   markUploadFailed,
@@ -8,10 +8,10 @@ import {
   runRelayUpload,
 } from '../utils/fileTransfer';
 import {
-  CHUNK_SIZE,
   MAX_FILE_SIZE,
   RELAY_CHUNK_SIZE,
   RELAY_MAX_SIZE,
+  RELAY_PROTOCOL_VERSION,
 } from '../types';
 import type { FileInfoMessage } from '../types';
 
@@ -24,8 +24,8 @@ export function useFileTransfer() {
     dispatch,
     sendMessage,
     sendBinaryData,
-    waitForRelayOpen,
-    getRelayBufferedAmount,
+    waitForTransportOpen,
+    getBufferedAmount,
   } = ctx;
   const activeTransfers = useRef<Map<string, boolean>>(new Map());
 
@@ -67,10 +67,9 @@ export function useFileTransfer() {
 
         const transferId = generateId();
         const fileName = sanitizeFileName(file.name);
-        const relay = state.transportMode === 'relay';
-        const totalChunks = Math.ceil(
-          file.size / (relay ? RELAY_CHUNK_SIZE : CHUNK_SIZE),
-        );
+        // Both transports use protocol-v2 binary frames with the same 64 KiB
+        // chunk size, so the receiver can share one reassembly path.
+        const totalChunks = Math.ceil(file.size / RELAY_CHUNK_SIZE);
 
         dispatch({
           type: 'TRANSFER_INIT',
@@ -102,48 +101,23 @@ export function useFileTransfer() {
             fileType: file.type,
             fileSize: file.size,
             totalChunks,
+            protocolVersion: RELAY_PROTOCOL_VERSION,
           };
           sendMessage(info);
 
-          if (relay) {
-            const task = createRelayUpload(transferId, file, totalChunks);
-            await runRelayUpload(
-              task,
-              {
-                sendMessage,
-                sendBinary: sendBinaryData,
-                waitForOpen: waitForRelayOpen,
-                bufferedAmount: getRelayBufferedAmount,
-              },
-              dispatch,
-            );
-            continue;
-          }
-
-          let sent = 0;
-          for await (const chunk of chunkFileStream(file, transferId)) {
-            if (!activeTransfers.current.get(transferId)) break;
-            sendMessage(chunk);
-            sent += 1;
-            if (sent % 10 === 0 || sent === totalChunks) {
-              dispatch({
-                type: 'TRANSFER_PROGRESS',
-                payload: { transferId, receivedChunks: sent },
-              });
-            }
-            await new Promise((r) => setTimeout(r, 0));
-          }
-
-          if (activeTransfers.current.get(transferId)) {
-            dispatch({
-              type: 'TRANSFER_COMPLETE',
-              payload: {
-                transferId,
-                fileBlob: new Blob(),
-                objectUrl: '',
-              },
-            });
-          }
+          // Same binary uploader for P2P and relay: bounded send queue plus
+          // final FILE_ACK from the receiver, so completion is real.
+          const task = createRelayUpload(transferId, file, totalChunks);
+          await runRelayUpload(
+            task,
+            {
+              sendMessage,
+              sendBinary: sendBinaryData,
+              waitForOpen: waitForTransportOpen,
+              bufferedAmount: getBufferedAmount,
+            },
+            dispatch,
+          );
         } catch (err) {
           const message =
             err instanceof Error ? err.message : 'Failed to send file';
@@ -160,8 +134,8 @@ export function useFileTransfer() {
     [
       sendMessage,
       sendBinaryData,
-      waitForRelayOpen,
-      getRelayBufferedAmount,
+      waitForTransportOpen,
+      getBufferedAmount,
       dispatch,
       state.connection.remotePeerId,
       state.transportMode,

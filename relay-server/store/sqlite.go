@@ -238,7 +238,8 @@ func (s *SQLiteStore) ListTransfers(ctx context.Context, f ListFilter) (ListResu
 	}
 	defer rows.Close()
 
-	var out []Transfer
+	// Start non-nil so an empty result serializes as [] rather than null.
+	out := []Transfer{}
 	for rows.Next() {
 		t, err := scanTransfer(rows)
 		if err != nil {

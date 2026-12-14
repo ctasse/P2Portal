@@ -16,8 +16,8 @@ export function usePeer() {
     disconnectRelay,
     prepareSenderRoom,
     sendBinaryData,
-    waitForRelayOpen,
-    getRelayBufferedAmount,
+    waitForTransportOpen,
+    getBufferedAmount,
   } = ctx;
 
   const isConnected = state.connection.status === 'open' || state.relay.status === 'open';
@@ -33,8 +33,8 @@ export function usePeer() {
     disconnectRelay,
     prepareSenderRoom,
     sendBinaryData,
-    waitForRelayOpen,
-    getRelayBufferedAmount,
+    waitForTransportOpen,
+    getBufferedAmount,
     isConnected,
   };
 }

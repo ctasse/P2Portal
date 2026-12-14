@@ -462,6 +462,7 @@ export async function runRelayUpload(
   dispatch: React.Dispatch<AppAction>,
 ): Promise<void> {
   let ackDeadline: number | null = null;
+  let lastAcked = -1;
   let lastProgress = 0;
 
   for (;;) {
@@ -508,7 +509,9 @@ export async function runRelayUpload(
           type: 'TRANSFER_PROGRESS',
           payload: {
             transferId: task.transferId,
-            receivedChunks: Math.max(task.ackedThrough + 1, task.nextChunk),
+            // Only report receiver-confirmed chunks so the sender's progress
+            // never runs ahead of what the other device actually has.
+            receivedChunks: Math.min(task.totalChunks, task.ackedThrough + 1),
           },
         });
       }
@@ -528,6 +531,11 @@ export async function runRelayUpload(
     }
     if (task.completed) return;
     if (ackDeadline === null) ackDeadline = Date.now() + 120_000;
+    // A slow-but-alive receiver keeps extending the deadline.
+    if (task.ackedThrough !== lastAcked) {
+      lastAcked = task.ackedThrough;
+      ackDeadline = Date.now() + 120_000;
+    }
     if (Date.now() > ackDeadline) {
       throw new Error('等待接收方确认超时');
     }

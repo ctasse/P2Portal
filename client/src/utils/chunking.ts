@@ -2,10 +2,27 @@ import type { FileChunkMessage } from '../types';
 import { CHUNK_SIZE } from '../types';
 
 export function generateId(): string {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+  // crypto.randomUUID() is only exposed in secure contexts (HTTPS/localhost).
+  // The relay protocol requires a 16-byte UUID, so fall back to manual v4
+  // generation instead of a non-UUID base36 string.
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  // RFC 4122 version 4 and variant bits.
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export function sanitizeFileName(name: string): string {

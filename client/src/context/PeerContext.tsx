@@ -97,7 +97,33 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
       });
     });
 
+    const sendControl = (message: unknown) => {
+      try {
+        conn.send(message);
+      } catch {
+        // Connection closed between send attempts.
+      }
+    };
+    const handleFrame = (frame: ArrayBuffer) => {
+      handleRelayBinary(frame, dispatch, sendControl);
+    };
+
     conn.on('data', (data: unknown) => {
+      // Protocol-v2 file chunks arrive as binary frames in both P2P and relay
+      // mode; everything else is a JSON control message.
+      if (data instanceof ArrayBuffer) {
+        handleFrame(data);
+        return;
+      }
+      if (ArrayBuffer.isView(data)) {
+        const view = data as ArrayBufferView;
+        handleFrame(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer);
+        return;
+      }
+      if (typeof Blob !== 'undefined' && data instanceof Blob) {
+        void data.arrayBuffer().then(handleFrame);
+        return;
+      }
       handleIncomingMessage(data, conn.peer, dispatch);
     });
 
@@ -360,17 +386,43 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const sendBinaryData = useCallback((data: ArrayBuffer): boolean => {
-    return relayClientRef.current?.sendBinary(data) ?? false;
-  }, []);
-
-  const waitForRelayOpen = useCallback((timeoutMs = 30_000): Promise<boolean> => {
     const client = relayClientRef.current;
-    if (!client) return Promise.resolve(false);
-    return client.waitUntilOpen(timeoutMs);
+    if (client) return client.sendBinary(data);
+    const conn = connRef.current;
+    if (!conn?.open) return false;
+    try {
+      conn.send(data);
+      return true;
+    } catch {
+      return false;
+    }
   }, []);
 
-  const getRelayBufferedAmount = useCallback((): number => {
-    return relayClientRef.current?.bufferedAmount ?? 0;
+  const waitForTransportOpen = useCallback((timeoutMs = 30_000): Promise<boolean> => {
+    const client = relayClientRef.current;
+    if (client) return client.waitUntilOpen(timeoutMs);
+
+    const conn = connRef.current;
+    if (!conn) return Promise.resolve(false);
+    if (conn.open) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const started = Date.now();
+      const timer = setInterval(() => {
+        if (conn.open) {
+          clearInterval(timer);
+          resolve(true);
+        } else if (connRef.current !== conn || Date.now() - started >= timeoutMs) {
+          clearInterval(timer);
+          resolve(false);
+        }
+      }, 50);
+    });
+  }, []);
+
+  const getBufferedAmount = useCallback((): number => {
+    const client = relayClientRef.current;
+    if (client) return client.bufferedAmount;
+    return connRef.current?.dataChannel?.bufferedAmount ?? 0;
   }, []);
 
   const resetAll = useCallback(() => {
@@ -410,8 +462,8 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
     disconnectRelay,
     prepareSenderRoom,
     sendBinaryData,
-    waitForRelayOpen,
-    getRelayBufferedAmount,
+    waitForTransportOpen,
+    getBufferedAmount,
   };
 
   return (

@@ -96,7 +96,8 @@ export function HistoryView({ open, onClose }: HistoryViewProps) {
           fetchSummary(relayUrl, '24h'),
         ]);
         setSummary(stats.summary);
-        setItems((prev) => (append ? [...prev, ...list.items] : list.items));
+        const page = list.items ?? [];
+        setItems((prev) => (append ? [...prev, ...page] : page));
         setCursor(list.nextCursor);
       } catch (err) {
         setError(err instanceof Error ? err.message : '读取传输历史失败');
