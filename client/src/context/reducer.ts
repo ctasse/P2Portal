@@ -12,6 +12,10 @@ export interface PeerContextValue {
   resetAll: () => void;
   connectRelay: (room: string, role: 'sender' | 'receiver') => void;
   disconnectRelay: () => void;
+  prepareSenderRoom: () => Promise<string>;
+  sendBinaryData: (data: ArrayBuffer) => boolean;
+  waitForRelayOpen: (timeoutMs?: number) => Promise<boolean>;
+  getRelayBufferedAmount: () => number;
 }
 
 export const PeerContext = createContext<PeerContextValue | null>(null);

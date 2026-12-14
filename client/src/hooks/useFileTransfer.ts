@@ -1,14 +1,32 @@
 import { useContext, useCallback, useRef } from 'react';
 import { PeerContext } from '../context/reducer';
-import { chunkFile, generateId, sanitizeFileName } from '../utils/chunking';
-import { MAX_FILE_SIZE, RELAY_MAX_SIZE } from '../types';
+import { chunkFileStream, generateId, sanitizeFileName } from '../utils/chunking';
+import {
+  createRelayUpload,
+  markUploadFailed,
+  resetFileTransferState,
+  runRelayUpload,
+} from '../utils/fileTransfer';
+import {
+  CHUNK_SIZE,
+  MAX_FILE_SIZE,
+  RELAY_CHUNK_SIZE,
+  RELAY_MAX_SIZE,
+} from '../types';
 import type { FileInfoMessage } from '../types';
 
 export function useFileTransfer() {
   const ctx = useContext(PeerContext);
   if (!ctx) throw new Error('useFileTransfer must be used within PeerProvider');
 
-  const { state, dispatch, sendMessage } = ctx;
+  const {
+    state,
+    dispatch,
+    sendMessage,
+    sendBinaryData,
+    waitForRelayOpen,
+    getRelayBufferedAmount,
+  } = ctx;
   const activeTransfers = useRef<Map<string, boolean>>(new Map());
 
   const sendFiles = useCallback(
@@ -26,6 +44,16 @@ export function useFileTransfer() {
           });
           continue;
         }
+        if (file.size === 0) {
+          dispatch({
+            type: 'TRANSFER_ERROR',
+            payload: {
+              transferId: generateId(),
+              error: `File "${file.name}" is empty`,
+            },
+          });
+          continue;
+        }
         if (state.transportMode === 'relay' && file.size > RELAY_MAX_SIZE) {
           dispatch({
             type: 'TRANSFER_ERROR',
@@ -39,7 +67,10 @@ export function useFileTransfer() {
 
         const transferId = generateId();
         const fileName = sanitizeFileName(file.name);
-        const totalChunks = Math.ceil(file.size / (12 * 1024));
+        const relay = state.transportMode === 'relay';
+        const totalChunks = Math.ceil(
+          file.size / (relay ? RELAY_CHUNK_SIZE : CHUNK_SIZE),
+        );
 
         dispatch({
           type: 'TRANSFER_INIT',
@@ -57,6 +88,7 @@ export function useFileTransfer() {
           },
         });
 
+        activeTransfers.current.set(transferId, true);
         try {
           dispatch({
             type: 'TRANSFER_PROGRESS',
@@ -73,16 +105,30 @@ export function useFileTransfer() {
           };
           sendMessage(info);
 
-          const chunks = await chunkFile(file, transferId);
-          activeTransfers.current.set(transferId, true);
+          if (relay) {
+            const task = createRelayUpload(transferId, file, totalChunks);
+            await runRelayUpload(
+              task,
+              {
+                sendMessage,
+                sendBinary: sendBinaryData,
+                waitForOpen: waitForRelayOpen,
+                bufferedAmount: getRelayBufferedAmount,
+              },
+              dispatch,
+            );
+            continue;
+          }
 
-          for (let i = 0; i < chunks.length; i++) {
+          let sent = 0;
+          for await (const chunk of chunkFileStream(file, transferId)) {
             if (!activeTransfers.current.get(transferId)) break;
-            sendMessage(chunks[i]);
-            if (i % 10 === 0 || i === chunks.length - 1) {
+            sendMessage(chunk);
+            sent += 1;
+            if (sent % 10 === 0 || sent === totalChunks) {
               dispatch({
                 type: 'TRANSFER_PROGRESS',
-                payload: { transferId, receivedChunks: i + 1 },
+                payload: { transferId, receivedChunks: sent },
               });
             }
             await new Promise((r) => setTimeout(r, 0));
@@ -99,26 +145,34 @@ export function useFileTransfer() {
             });
           }
         } catch (err) {
+          const message =
+            err instanceof Error ? err.message : 'Failed to send file';
+          markUploadFailed(transferId, message);
           dispatch({
             type: 'TRANSFER_ERROR',
-            payload: {
-              transferId,
-              error:
-                err instanceof Error ? err.message : 'Failed to send file',
-            },
+            payload: { transferId, error: message },
           });
         } finally {
           activeTransfers.current.delete(transferId);
         }
       }
     },
-    [sendMessage, dispatch, state.connection.remotePeerId, state.transportMode],
+    [
+      sendMessage,
+      sendBinaryData,
+      waitForRelayOpen,
+      getRelayBufferedAmount,
+      dispatch,
+      state.connection.remotePeerId,
+      state.transportMode,
+    ],
   );
 
   const clearTransfers = useCallback(() => {
     for (const t of Object.values(state.transfers)) {
       if (t.objectUrl) URL.revokeObjectURL(t.objectUrl);
     }
+    resetFileTransferState();
     dispatch({ type: 'RESET' });
   }, [state.transfers, dispatch]);
 

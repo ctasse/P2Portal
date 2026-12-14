@@ -34,6 +34,7 @@ export function ReceiverView() {
 
   useEffect(() => {
     if (isConnected && phase === 'connecting') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setPhase('receiving');
       setShowRelayFallback(false);
     }
@@ -41,6 +42,7 @@ export function ReceiverView() {
 
   useEffect(() => {
     if (phase === 'receiving' && allDone && transfers.length > 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setPhase('complete');
     }
   }, [phase, allDone, transfers.length]);

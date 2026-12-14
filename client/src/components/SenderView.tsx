@@ -23,7 +23,14 @@ import { RelayFallbackDialog } from './RelayFallbackDialog';
 type SenderPhase = 'select' | 'waiting' | 'connected';
 
 export function SenderView() {
-  const { state, createPeer, resetAll, isConnected, connectRelay } = usePeer();
+  const {
+    state,
+    createPeer,
+    resetAll,
+    isConnected,
+    connectRelay,
+    prepareSenderRoom,
+  } = usePeer();
   const { transfers, sendFiles, clearTransfers } = useFileTransfer();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -35,6 +42,7 @@ export function SenderView() {
 
   useEffect(() => {
     if (isConnected && phase === 'waiting') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setPhase('connected');
       setShowRelayFallback(false);
     }
@@ -44,6 +52,7 @@ export function SenderView() {
   useEffect(() => {
     if (isConnected && selectedFiles.length > 0) {
       sendFiles(selectedFiles);
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSelectedFiles([]);
     }
   }, [isConnected, selectedFiles, sendFiles]);
@@ -59,16 +68,24 @@ export function SenderView() {
   }, [state.connection.status, state.transportMode]);
 
   const handleFileSelect = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
       const files = e.target.files;
       if (!files || files.length === 0) return;
 
       const fileList = Array.from(files);
       setSelectedFiles(fileList);
-      createPeer({ sender: true });
+      let roomCode: string | undefined;
+      try {
+        roomCode = await prepareSenderRoom();
+      } catch {
+        // The relay may be unavailable; P2P with a locally generated code is
+        // still usable, but relay fallback will report the admission error.
+        roomCode = undefined;
+      }
+      createPeer({ sender: true, code: roomCode });
       setPhase('waiting');
     },
-    [createPeer],
+    [createPeer, prepareSenderRoom],
   );
 
   const handleCopy = useCallback(async () => {
@@ -103,13 +120,13 @@ export function SenderView() {
 
   const handleRetryP2P = useCallback(() => {
     setShowRelayFallback(false);
-    createPeer({ sender: true });
-  }, [createPeer]);
+    createPeer({ sender: true, code: code ?? undefined });
+  }, [code, createPeer]);
 
   const codeDigits = code ? code.split('') : [];
 
   useEffect(() => {
-    if (codeDigits.length === 6) {
+    if (code && code.length === 6) {
       animate('.code-digit', {
         scale: [0, 1],
         opacity: [0, 1],
@@ -185,12 +202,15 @@ export function SenderView() {
             您的传输验证码
           </Typography>
 
-          {/* 6-digit code display - single row */}
+          {/* 6-digit code display - single row, responsive */}
           <Box
             sx={{
               display: 'grid',
               gridTemplateColumns: 'repeat(6, 1fr)',
-              gap: 1.5,
+              gap: { xs: 1, sm: 1.5 },
+              width: '100%',
+              // 6 × 72 + 5 × 12 = 492，桌面端保持原有尺寸
+              maxWidth: 492,
             }}
           >
             {codeDigits.map((digit, i) => (
@@ -198,8 +218,8 @@ export function SenderView() {
                 key={i}
                 className="code-digit"
                 sx={{
-                  width: 72,
-                  height: 72,
+                  width: '100%',
+                  aspectRatio: '1 / 1',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -207,7 +227,15 @@ export function SenderView() {
                   color: 'white',
                 }}
               >
-                <Typography variant="h4" sx={{ fontFamily: '"Nunito", "Roboto", sans-serif', fontWeight: 800 }}>
+                <Typography
+                  variant="h4"
+                  sx={{
+                    fontFamily: '"Nunito", "Roboto", sans-serif',
+                    fontWeight: 800,
+                    fontSize: 'clamp(1.5rem, 9vw, 2.125rem)',
+                    lineHeight: 1,
+                  }}
+                >
                   {digit}
                 </Typography>
               </Paper>
@@ -230,6 +258,19 @@ export function SenderView() {
                 正在连接中继服务器...
               </Typography>
             </Box>
+          ) : state.relay.status === 'error' ? (
+            <Box sx={{ textAlign: 'center' }}>
+              <Typography color="error" gutterBottom>
+                {state.relay.error || '中继连接失败'}
+              </Typography>
+              <Button
+                variant="outlined"
+                startIcon={<RefreshIcon />}
+                onClick={handleUseRelay}
+              >
+                重试中继
+              </Button>
+            </Box>
           ) : peerError ? (
             <Box sx={{ textAlign: 'center' }}>
               <Typography color="error" gutterBottom>
@@ -239,7 +280,7 @@ export function SenderView() {
                 variant="outlined"
                 startIcon={<RefreshIcon />}
                 onClick={() => {
-                  createPeer({ sender: true });
+                  createPeer({ sender: true, code: code ?? undefined });
                 }}
               >
                 重试

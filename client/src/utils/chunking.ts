@@ -9,7 +9,7 @@ export function generateId(): string {
 }
 
 export function sanitizeFileName(name: string): string {
-  return name.replace(/[:<>"\/\\|?*]/g, '_');
+  return name.replace(/[:<>"/\\|?*]/g, '_');
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -30,34 +30,29 @@ function base64ToArrayBuffer(base64: string): Uint8Array {
   return bytes;
 }
 
-export async function chunkFile(
+export async function* chunkFileStream(
   file: File,
   transferId: string,
   chunkSize: number = CHUNK_SIZE,
-): Promise<FileChunkMessage[]> {
-  const buffer = await file.arrayBuffer();
-  const totalChunks = Math.ceil(buffer.byteLength / chunkSize);
-  const chunks: FileChunkMessage[] = [];
+): AsyncGenerator<FileChunkMessage> {
+  const totalChunks = Math.ceil(file.size / chunkSize);
 
   for (let i = 0; i < totalChunks; i++) {
     const start = i * chunkSize;
-    const end = Math.min(start + chunkSize, buffer.byteLength);
-    const slice = buffer.slice(start, end);
-    const chunkData = arrayBufferToBase64(slice);
-
-    chunks.push({
+    const end = Math.min(start + chunkSize, file.size);
+    const buffer = await file.slice(start, end).arrayBuffer();
+    yield {
       type: 'FILE_CHUNK',
       transferId,
       chunkIndex: i,
       totalChunks,
       fileName: file.name,
       fileType: file.type,
-      chunkData,
-    });
+      chunkData: arrayBufferToBase64(buffer),
+    };
   }
-
-  return chunks;
 }
+
 
 export function reassembleFile(
   chunks: Map<number, string>,

@@ -1,13 +1,17 @@
+import { useState } from 'react';
 import { Box, Typography, Button, Stack, IconButton } from '@mui/material';
 import {
   Send as SendIcon,
   Download as DownloadIcon,
   Settings as SettingsIcon,
+  History as HistoryIcon,
 } from '@mui/icons-material';
 import { usePeer } from '../hooks/usePeer';
+import { HistoryView } from './HistoryView';
 
 export function StartScreen() {
   const { dispatch } = usePeer();
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   return (
     <Box
@@ -63,6 +67,16 @@ export function StartScreen() {
           接收文件
         </Button>
       </Stack>
+
+      <Button
+        variant="text"
+        startIcon={<HistoryIcon />}
+        onClick={() => setHistoryOpen(true)}
+      >
+        传输历史
+      </Button>
+
+      <HistoryView open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </Box>
   );
 }

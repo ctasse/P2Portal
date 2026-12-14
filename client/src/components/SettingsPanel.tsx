@@ -17,6 +17,7 @@ import {
   SIGNALING_SERVER,
   SIGNALING_PORT,
   SIGNALING_SECURE,
+  RELAY_SERVER_URL,
 } from '../types';
 import { loadSettings, saveSettings, clearSettings } from '../utils/storage';
 
@@ -36,7 +37,7 @@ export function SettingsPanel() {
   const [path, setPath] = useState(
     state.signalingConfig?.path ?? stored.signalingPath ?? '/',
   );
-  const [relayUrl, setRelayUrl] = useState(stored.relayUrl ?? '');
+  const [relayUrl, setRelayUrl] = useState(stored.relayUrl ?? RELAY_SERVER_URL);
 
   const handleClose = () => {
     dispatch({ type: 'TOGGLE_SETTINGS' });
@@ -129,13 +130,13 @@ export function SettingsPanel() {
             中继服务器
           </Typography>
           <TextField
-            label="WebSocket 地址 (可选)"
+            label="中继服务器地址 (可选)"
             value={relayUrl}
             onChange={(e) => setRelayUrl(e.target.value)}
             size="small"
             fullWidth
-            placeholder="留空则使用默认服务器"
-            helperText="仅当需要使用自定义中继服务器时填写"
+            placeholder="ws://1.2.3.4:8081 或 http://1.2.3.4:8081"
+            helperText="支持 ws://、http:// 或 host:port；https 页面会自动使用 wss://"
           />
         </Box>
       </DialogContent>

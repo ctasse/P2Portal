@@ -43,7 +43,10 @@ export type ChunkMessage =
   | FileInfoMessage
   | FileChunkMessage
   | FileAckMessage
-  | FileErrorMessage;
+  | FileErrorMessage
+  | ResumeRequestMessage
+  | ResumeStateMessage
+  | ServerControlMessage;
 
 export interface FileInfoMessage {
   type: 'FILE_INFO';
@@ -52,6 +55,10 @@ export interface FileInfoMessage {
   fileType: string;
   fileSize: number;
   totalChunks: number;
+  /** Injected by the relay for protocol v2 transfers. */
+  token?: string;
+  expiresAt?: number;
+  protocolVersion?: number;
 }
 
 export interface FileChunkMessage {
@@ -67,18 +74,45 @@ export interface FileChunkMessage {
 export interface FileAckMessage {
   type: 'FILE_ACK';
   transferId: string;
+  chunkIndex?: number;
+  totalChunks?: number;
+}
+
+export interface ResumeRequestMessage {
+  type: 'RESUME_REQUEST';
+  transferId: string;
+  token: string;
+}
+
+export interface ResumeStateMessage {
+  type: 'RESUME_STATE';
+  transferId: string;
+  /** Base64-encoded bitmap, bit n set means chunk n is ACKed. */
+  have: string;
+  totalChunks: number;
+  expiresAt?: number;
+  protocolVersion?: number;
+}
+
+export interface ServerControlMessage {
+  type: 'TRANSFER_LIMIT_EXCEEDED' | 'ERROR';
+  transferId?: string;
+  limit?: number;
+  received?: number;
+  error?: string;
 }
 
 export interface FileErrorMessage {
   type: 'FILE_ERROR';
   transferId: string;
+  chunkIndex?: number;
   error: string;
 }
 
 // ===== Relay Connection =====
 
 export interface RelayConnectionState {
-  status: 'idle' | 'connecting' | 'open' | 'closed' | 'error';
+  status: 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed' | 'error';
   error: string | null;
 }
 
@@ -96,11 +130,17 @@ export interface SignalingServerConfig {
 // ===== Relay Protocol Messages =====
 
 export type RelayServerMessage =
-  | { type: 'ROOM_JOINED'; room: string; role: 'sender' | 'receiver' }
+  | { type: 'ROOM_JOINED'; room: string; role: 'sender' | 'receiver'; protocol?: number }
   | { type: 'PEER_JOINED' }
   | { type: 'PEER_LEFT' }
   | { type: 'ERROR'; error: string }
-  | { type: 'TRANSFER_LIMIT_EXCEEDED'; limit: number; transferId: string };
+  | { type: 'TRANSFER_LIMIT_EXCEEDED'; limit: number; received?: number; transferId: string }
+  | { type: 'FILE_INFO'; transferId: string; token?: string; expiresAt?: number; protocolVersion?: number }
+  | { type: 'FILE_CHUNK'; transferId: string; chunkIndex: number; totalChunks: number }
+  | { type: 'FILE_ACK'; transferId: string; chunkIndex: number; totalChunks?: number }
+  | { type: 'FILE_ERROR'; transferId: string; error: string }
+  | { type: 'RESUME_REQUEST'; transferId: string; token: string }
+  | { type: 'RESUME_STATE'; transferId: string; have: string; totalChunks: number; expiresAt?: number };
 
 // ===== App State =====
 
@@ -155,5 +195,9 @@ export const CODE_MAX = 999999;
 export const MAX_COLLISION_RETRIES = 5;
 
 export const RELAY_SERVER_URL = import.meta.env.VITE_RELAY_SERVER_URL || '';
-export const RELAY_MAX_SIZE = 100 * 1024 * 1024; // 100MB soft limit
+export const RELAY_MAX_SIZE = 100 * 1024 * 1024; // must match RELAY_MAX_TRANSFER_SIZE
+/** Protocol v2 binary chunk size (64 KiB). */
+export const RELAY_CHUNK_SIZE = 64 * 1024;
+export const RELAY_PROTOCOL_VERSION = 2;
+export const DATA_HEADER_SIZE = 36;
 export const CONNECTION_TIMEOUT_MS = 15_000;

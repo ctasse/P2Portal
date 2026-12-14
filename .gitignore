@@ -26,3 +26,17 @@ dist-ssr
 .codegraph/
 .cursor/
 .playwright-mcp/
+# Local runtime data and secrets
+.env
+.env.*
+!.env.example
+relay-server/relay.db
+relay-server/relay.db-*
+relay-server/*.db
+relay-server/*.db-*
+
+# Vendored Go dependencies (project-local, reproducible offline builds)
+relay-server/vendor/
+
+# Tool workspace state
+.workbuddy/

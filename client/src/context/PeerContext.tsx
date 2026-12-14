@@ -13,12 +13,23 @@ import {
   SIGNALING_SECURE,
   MAX_COLLISION_RETRIES,
   RELAY_SERVER_URL,
+  RELAY_PROTOCOL_VERSION,
   type AppState,
 } from '../types';
-import { handleIncomingMessage } from '../utils/fileTransfer';
+import {
+  handleIncomingMessage,
+  handleRelayBinary,
+  requestRelayResume,
+  resetFileTransferState,
+} from '../utils/fileTransfer';
 import { generateCode, isCollisionError } from '../utils/code';
 import { RelayClient } from '../utils/relayClient';
+import { claimRelayTicket, createRelayRoom } from '../utils/admission';
 import { loadSettings } from '../utils/storage';
+
+function getRelayUrl(): string {
+  return (loadSettings().relayUrl || RELAY_SERVER_URL || '').trim();
+}
 
 function createPeerOptions(signalingConfig: NonNullable<AppState['signalingConfig']> | null) {
   const cfg = signalingConfig ?? {
@@ -54,16 +65,20 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
   const peerRef = useRef<Peer | null>(null);
   const connRef = useRef<DataConnection | null>(null);
   const relayClientRef = useRef<RelayClient | null>(null);
+  const senderTicketRef = useRef<{ room: string; ticket: string } | null>(null);
+  const attemptCreatePeerRef = useRef<
+    (sender: boolean, code?: string, retriesLeft?: number) => void
+  >(() => {});
   const connectionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  function clearConnectionTimeout() {
+  const clearConnectionTimeout = useCallback(() => {
     if (connectionTimeoutRef.current !== null) {
       clearTimeout(connectionTimeoutRef.current);
       connectionTimeoutRef.current = null;
     }
-  }
+  }, []);
 
-  function setupConnection(conn: DataConnection) {
+  const setupConnection = useCallback((conn: DataConnection) => {
     connRef.current = conn;
     dispatch({
       type: 'CONNECTION_CONNECTING',
@@ -97,7 +112,7 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
         payload: { error: err.message },
       });
     });
-  }
+  }, [clearConnectionTimeout]);
 
   const attemptCreatePeer = useCallback(
     (sender: boolean, code?: string, retriesLeft = MAX_COLLISION_RETRIES) => {
@@ -129,7 +144,7 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
             type: 'SET_MODE',
             payload: { mode: 'sender', code: newCode },
           });
-          attemptCreatePeer(sender, newCode, retriesLeft - 1);
+          attemptCreatePeerRef.current(sender, newCode, retriesLeft - 1);
         } else {
           dispatch({
             type: 'PEER_ERROR',
@@ -142,14 +157,18 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
         // PeerJS may reconnect automatically
       });
     },
-    [state.mode, state.signalingConfig],
+    [state.mode, state.signalingConfig, setupConnection],
   );
+
+  useEffect(() => {
+    attemptCreatePeerRef.current = attemptCreatePeer;
+  }, [attemptCreatePeer]);
 
   const createPeer = useCallback(
     (options: { sender: boolean; code?: string }) => {
       // Clean up existing peer, connection, and relay
       if (relayClientRef.current) {
-        relayClientRef.current.disconnect();
+        relayClientRef.current.stop();
         relayClientRef.current = null;
       }
       dispatch({ type: 'RELAY_CLOSED' });
@@ -193,12 +212,29 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
       const conn = peerRef.current.connect(trimmed, { reliable: true });
       setupConnection(conn);
     },
-    [],
+    [setupConnection],
   );
+
+  const prepareSenderRoom = useCallback(async (): Promise<string> => {
+    const relayUrl = getRelayUrl();
+    if (!relayUrl) {
+      throw new Error('未配置中继服务器地址');
+    }
+    const admission = await createRelayRoom(relayUrl);
+    senderTicketRef.current = {
+      room: admission.roomCode,
+      ticket: admission.ticket,
+    };
+    dispatch({
+      type: 'SET_MODE',
+      payload: { mode: 'sender', code: admission.roomCode },
+    });
+    return admission.roomCode;
+  }, []);
 
   const connectRelay = useCallback(
     (room: string, role: 'sender' | 'receiver') => {
-      // Clean up any existing peer/connection
+      // Clean up any existing peer/connection before switching transports.
       if (peerRef.current) {
         peerRef.current.destroy();
         peerRef.current = null;
@@ -207,45 +243,108 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
         connRef.current.close();
         connRef.current = null;
       }
+      if (relayClientRef.current) {
+        relayClientRef.current.stop();
+        relayClientRef.current = null;
+      }
 
+      const relayUrl = getRelayUrl();
       dispatch({ type: 'RELAY_CONNECTING' });
       dispatch({ type: 'SET_TRANSPORT_MODE', payload: { mode: 'relay' } });
+      dispatch({
+        type: 'CONNECTION_CONNECTING',
+        payload: { remotePeerId: `relay:${room}` },
+      });
 
-      const relayUrl = loadSettings().relayUrl || RELAY_SERVER_URL;
       if (!relayUrl) {
         dispatch({ type: 'RELAY_ERROR', payload: { error: '未配置中继服务器地址' } });
+        dispatch({ type: 'CONNECTION_ERROR', payload: { error: '未配置中继服务器地址' } });
         return;
       }
-      const client = new RelayClient();
-      relayClientRef.current = client;
 
-      client.connect(relayUrl, room, role, {
-        onOpen: () => {
-          dispatch({ type: 'RELAY_OPEN' });
-          dispatch({
-            type: 'CONNECTION_OPEN',
-            payload: { remotePeerId: `relay:${room}` },
-          });
-        },
-        onMessage: (data: unknown) => {
-          handleIncomingMessage(data, `relay:${room}`, dispatch);
-        },
-        onClose: () => {
-          dispatch({ type: 'RELAY_CLOSED' });
-          dispatch({ type: 'CONNECTION_CLOSED' });
-          relayClientRef.current = null;
-        },
-        onError: (error: string) => {
-          dispatch({ type: 'RELAY_ERROR', payload: { error } });
+      const getTicket = async (): Promise<string> => {
+        if (role === 'sender' && senderTicketRef.current?.room === room) {
+          // Tickets are single-use. Consume the pre-issued one exactly once;
+          // reconnects fetch a fresh ticket below.
+          const ticket = senderTicketRef.current.ticket;
+          senderTicketRef.current = null;
+          return ticket;
+        }
+        const admission = await claimRelayTicket(relayUrl, room, role);
+        return admission.ticket;
+      };
+
+      const client = new RelayClient({
+        url: relayUrl,
+        room,
+        role,
+        protocol: RELAY_PROTOCOL_VERSION,
+        getTicket,
+        callbacks: {
+          onOpen: (reconnected) => {
+            dispatch({ type: 'RELAY_OPEN' });
+            dispatch({ type: 'SET_TRANSPORT_MODE', payload: { mode: 'relay' } });
+            dispatch({
+              type: 'CONNECTION_OPEN',
+              payload: { remotePeerId: `relay:${room}` },
+            });
+            if (reconnected) {
+              requestRelayResume((message) => {
+                relayClientRef.current?.send(message);
+              });
+            }
+          },
+          onReconnecting: () => {
+            dispatch({ type: 'RELAY_CONNECTING' });
+            dispatch({
+              type: 'CONNECTION_CONNECTING',
+              payload: { remotePeerId: `relay:${room}` },
+            });
+          },
+          onMessage: (data: unknown) => {
+            if (
+              data &&
+              typeof data === 'object' &&
+              (data as { type?: string }).type === 'ERROR'
+            ) {
+              dispatch({
+                type: 'RELAY_ERROR',
+                payload: {
+                  error: (data as { error?: string }).error ?? '中继服务器错误',
+                },
+              });
+            }
+            handleIncomingMessage(data, `relay:${room}`, dispatch);
+          },
+          onBinary: (data: ArrayBuffer) => {
+            handleRelayBinary(data, dispatch, (message) => {
+              relayClientRef.current?.send(message);
+            });
+          },
+          onClose: (reason) => {
+            if (relayClientRef.current === client) {
+              relayClientRef.current = null;
+            }
+            dispatch({ type: 'RELAY_CLOSED' });
+            dispatch({ type: 'CONNECTION_CLOSED' });
+            if (reason) {
+              dispatch({ type: 'RELAY_ERROR', payload: { error: reason } });
+            }
+          },
+          onError: (error) => {
+            dispatch({ type: 'RELAY_ERROR', payload: { error } });
+          },
         },
       });
+      relayClientRef.current = client;
+      client.start();
     },
     [],
   );
 
   const disconnectRelay = useCallback(() => {
     if (relayClientRef.current) {
-      relayClientRef.current.disconnect();
+      relayClientRef.current.stop();
       relayClientRef.current = null;
     }
     dispatch({ type: 'RELAY_CLOSED' });
@@ -260,10 +359,24 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const sendBinaryData = useCallback((data: ArrayBuffer): boolean => {
+    return relayClientRef.current?.sendBinary(data) ?? false;
+  }, []);
+
+  const waitForRelayOpen = useCallback((timeoutMs = 30_000): Promise<boolean> => {
+    const client = relayClientRef.current;
+    if (!client) return Promise.resolve(false);
+    return client.waitUntilOpen(timeoutMs);
+  }, []);
+
+  const getRelayBufferedAmount = useCallback((): number => {
+    return relayClientRef.current?.bufferedAmount ?? 0;
+  }, []);
+
   const resetAll = useCallback(() => {
     clearConnectionTimeout();
     if (relayClientRef.current) {
-      relayClientRef.current.disconnect();
+      relayClientRef.current.stop();
       relayClientRef.current = null;
     }
     if (connRef.current) {
@@ -274,15 +387,17 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
       peerRef.current.destroy();
       peerRef.current = null;
     }
+    senderTicketRef.current = null;
+    resetFileTransferState();
     dispatch({ type: 'RESET' });
-  }, []);
+  }, [clearConnectionTimeout]);
 
   useEffect(() => {
     return () => {
       clearConnectionTimeout();
-      relayClientRef.current?.disconnect();
+      relayClientRef.current?.stop();
     };
-  }, []);
+  }, [clearConnectionTimeout]);
 
   const value: PeerContextValue = {
     state,
@@ -293,6 +408,10 @@ export function PeerProvider({ children }: { children: React.ReactNode }) {
     resetAll,
     connectRelay,
     disconnectRelay,
+    prepareSenderRoom,
+    sendBinaryData,
+    waitForRelayOpen,
+    getRelayBufferedAmount,
   };
 
   return (

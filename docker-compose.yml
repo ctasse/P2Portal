@@ -3,9 +3,14 @@ services:
     build:
       context: ./client
       dockerfile: Dockerfile
+      args:
+        VITE_RELAY_SERVER_URL: ${VITE_RELAY_SERVER_URL:-ws://localhost:8081}
     ports:
       - "8080:80"
     restart: unless-stopped
+    depends_on:
+      relay-server:
+        condition: service_healthy
 
   relay-server:
     build:
@@ -13,7 +18,32 @@ services:
       dockerfile: Dockerfile
     ports:
       - "8081:8080"
+      - "9090:9090"
     restart: unless-stopped
     environment:
-      - RELAY_PORT=8080
-      - RELAY_MAX_TRANSFER_SIZE=104857600
+      RELAY_PORT: "8080"
+      RELAY_METRICS_PORT: "9090"
+      RELAY_TICKET_SECRET: ${RELAY_TICKET_SECRET:?set RELAY_TICKET_SECRET in .env}
+      RELAY_IP_HASH_SALT: ${RELAY_IP_HASH_SALT:?set RELAY_IP_HASH_SALT in .env}
+      RELAY_ALLOWED_ORIGINS: ${RELAY_ALLOWED_ORIGINS:-http://localhost:8080}
+      RELAY_MAX_TRANSFER_SIZE: ${RELAY_MAX_TRANSFER_SIZE:-104857600}
+      RELAY_SEND_QUEUE: ${RELAY_SEND_QUEUE:-256}
+      RELAY_IP_RATE_RPS: ${RELAY_IP_RATE_RPS:-5}
+      RELAY_IP_RATE_BURST: ${RELAY_IP_RATE_BURST:-10}
+      RELAY_IP_MAX_CONNS: ${RELAY_IP_MAX_CONNS:-8}
+      RELAY_FAIL_BAN_THRESHOLD: ${RELAY_FAIL_BAN_THRESHOLD:-5}
+      RELAY_ROOM_TTL: ${RELAY_ROOM_TTL:-5m}
+      RELAY_TRANSFER_TTL: ${RELAY_TRANSFER_TTL:-10m}
+      RELAY_DB_PATH: /data/relay.db
+      RELAY_LOG_LEVEL: ${RELAY_LOG_LEVEL:-info}
+    volumes:
+      - relay-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  relay-data:
