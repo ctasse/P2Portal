@@ -131,6 +131,27 @@ SQLite 数据保存在命名卷 `relay-data` 中。更新镜像不会丢失历�
 
 生产环境建议在 Nginx/Caddy 后使用 HTTPS，并将前端构建参数改成 `wss://...`，同时把 `RELAY_ALLOWED_ORIGINS` 设置为实际页面 origin。
 
+## CI/CD（GitHub Actions → GHCR → 阿里云服务器）
+
+推送到 `master` 后，`.github/workflows/ci.yml` 在测试通过后自动执行部署，也可在 Actions 页面手动 `workflow_dispatch`：
+
+1. 构建前端与 `relay-server` 两个 Docker 镜像，推送到 GitHub Container Registry（`ghcr.io/ctasse/p2portal-client`、`ghcr.io/ctasse/p2portal-relay-server`，标签为 `latest` 与 commit SHA）。
+2. 通过 SSH 把 `docker-compose.yml` 上传到服务器部署目录（默认 `/opt/p2portal`），执行 `docker compose pull && docker compose up -d --remove-orphans`，并用 `/readyz` 和前端首页做健康检查。
+
+仓库 Secrets / Variables（Settings → Secrets and variables → Actions）：
+
+| 名称 | 类型 | 说明 |
+| --- | --- | --- |
+| `SSH_PRIVATE_KEY` | Secret（必填） | 登录服务器的私钥内容（对应本机 `ssh aliyun` 使用的密钥） |
+| `DEPLOY_HOST` | Secret（必填） | 服务器地址（域名或 IP） |
+| `DEPLOY_USER` | Secret（必填） | SSH 登录用户，如 `root` |
+| `DEPLOY_PATH` | Secret（必填） | 服务器部署目录，如 `/opt/p2portal` |
+| `VITE_RELAY_SERVER_URL` | Secret（必填） | 前端镜像构建参数，如 `ws://<服务器地址>:8081`；启用 HTTPS 后改成 `wss://...` |
+
+所有部署地址与密钥都通过 GitHub Secrets 注入，仓库文件中不包含服务器 IP 或任何密钥。
+
+服务器部署目录的 `.env` 需一次性准备（不提交到仓库、不打进镜像），至少包含 `RELAY_TICKET_SECRET`、`RELAY_IP_HASH_SALT` 和 `RELAY_ALLOWED_ORIGINS`。部署命令不会使用 `down -v`，`relay-data` 卷中的 SQLite 历史在更新容器时保持不变。
+
 ## 配置
 
 ### 中继服务环境变量
